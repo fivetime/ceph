@@ -1,8 +1,7 @@
 # Upstream ceph carries no image-building CI in this repo: container/build.sh is
 # driven from ceph's own release tooling, and the workflows on main are all PR
 # hygiene. This one builds the overlay described in container/Containerfile.fivetime
-# -- ceph v20.2.4 plus ceph/ceph#69250, the Python half of the #71041 backport,
-# and an nfs-ganesha new enough to answer GET_DIR_DELEGATION with NOTSUPP.
+# -- ceph v20.2.5 plus ceph/ceph#69250 and an nfs-ganesha new enough to answer GET_DIR_DELEGATION with NOTSUPP.
 #
 # The image is verified before it is pushed, not after: an image that only looks
 # patched is the failure worth spending a step on.
@@ -10,19 +9,18 @@ name: fivetime ceph image
 
 on:
   push:
-    branches: ["v20.2.4-fivetime"]
+    branches: ["v20.2.5-fivetime"]
     paths:
       - "container/Containerfile.fivetime"
       - "container/Containerfile.fivetime.dockerignore"
       - "src/pybind/mgr/nfs/cluster.py"
       - "src/pybind/mgr/rook/rook_cluster.py"
-      - "src/pybind/mgr/prometheus/module.py"
       - ".github/workflows/build-fivetime-image.yml"
   workflow_dispatch:
     inputs:
       base_image:
         description: "Image to overlay"
-        default: "quay.io/ceph/ceph:v20.2.4"
+        default: "quay.io/ceph/ceph:v20.2.5"
       ganesha_sig_stream:
         description: "CentOS Storage SIG nfs-ganesha stream (9 is the smallest jump carrying the fix, 15 is newest)"
         default: "9"
@@ -54,10 +52,10 @@ jobs:
         id: meta
         run: |
           set -eu
-          base="${{ inputs.base_image }}"; [ -n "$base" ] || base="quay.io/ceph/ceph:v20.2.4"
+          base="${{ inputs.base_image }}"; [ -n "$base" ] || base="quay.io/ceph/ceph:v20.2.5"
           stream="${{ inputs.ganesha_sig_stream }}"; [ -n "$stream" ] || stream=9
           floor="${{ inputs.ganesha_min_version }}"; [ -n "$floor" ] || floor=9.11
-          ver="${base##*:}"                      # quay.io/ceph/ceph:v20.2.4 -> v20.2.4
+          ver="${base##*:}"                      # quay.io/ceph/ceph:v20.2.5 -> v20.2.5
           sha="$(git rev-parse --short=12 HEAD)"
           image="ghcr.io/${{ github.repository_owner }}/ceph"
           push=true
@@ -77,7 +75,7 @@ jobs:
       # workflow_dispatch needs this file on the default branch to be dispatchable
       # at all, which means it can also be dispatched *with* the default branch as
       # the ref. That would copy main's mgr Python (21.0.0 at the time of writing)
-      # over a 20.2.4 image and produce something that starts and misbehaves. The
+      # over a 20.2.5 image and produce something that starts and misbehaves. The
       # source tree has to be the same release as the image it patches.
       - name: Refuse a source tree that is not the base image's release
         run: |
@@ -87,7 +85,7 @@ jobs:
           echo "source tree ${tree}, base image ${want}"
           if [ "$tree" != "$want" ]; then
             echo "::error::checked-out ref ${{ github.ref }} is ceph ${tree}, but the base image is ${want}." \
-                 "Dispatch this workflow with ref=v20.2.4-fivetime, or pass a matching base_image."
+                 "Dispatch this workflow with ref=v20.2.5-fivetime, or pass a matching base_image."
             exit 1
           fi
 

@@ -1,16 +1,19 @@
-# `Containerfile.fivetime` — ceph v20.2.4 with three fixes that are in no release
+# `Containerfile.fivetime` — ceph v20.2.5 with two fixes that are in no tentacle release
 
-This is an **overlay** on `quay.io/ceph/ceph:v20.2.4`, not a source build. That
-is not a shortcut: it is the shape the three fixes actually have. Two of them
-are mgr Python files that the official image ships verbatim, and the third is
-not a ceph change at all.
+This is an **overlay** on `quay.io/ceph/ceph:v20.2.5`, not a source build. That
+is not a shortcut: it is the shape the fixes actually have. One is mgr Python that the official
+image ships verbatim, and the other is not a ceph change at all.
 
-## The three
+The overlay on v20.2.4 carried three fixes. Number 2 in the table below is in
+v20.2.5, so this overlay no longer copies it and only checks that the base has
+it. The table keeps the row for the record.
+
+## The fixes
 
 | # | Defect | Upstream | What it costs us | Carried how |
 |---|---|---|---|---|
-| 1 | `mgr/rook` joins every address of a k8s Node with `/` into `HostSpec.addr`, so `ceph nfs cluster info` cannot resolve it | [ceph/ceph#69250](https://github.com/ceph/ceph/pull/69250), **still open** | Manila's `_get_export_ips()` calls exactly that — **the Manila NFS integration is blocked on this one defect** | cherry-pick `7ac32114d88`, 2 production files |
-| 2 | `mgr/prometheus` calls `node_proxy_fullreport()` every scrape; the rook orchestrator does not implement it and mgr records a crash dump per call | [#70967](https://github.com/ceph/ceph/pull/70967) → tentacle backport [#71041](https://github.com/ceph/ceph/pull/71041), merged 2026-08-25 — **seven days after v20.2.4 was tagged** | 109 crash dumps; HEALTH_ERR when archiving raced with new arrivals | cherry-pick `88a54adccf4`, 1 file — **Python half only**, see below |
+| 1 | `mgr/rook` joins every address of a k8s Node with `/` into `HostSpec.addr`, so `ceph nfs cluster info` cannot resolve it | [ceph/ceph#69250](https://github.com/ceph/ceph/pull/69250), merged into main 2026-09-24, **no tentacle backport** | Manila's `_get_export_ips()` calls exactly that — **the Manila NFS integration is blocked on this one defect** | cherry-pick `7ac32114d88`, 2 production files |
+| 2 | `mgr/prometheus` calls `node_proxy_fullreport()` every scrape; the rook orchestrator does not implement it and mgr records a crash dump per call | [#70967](https://github.com/ceph/ceph/pull/70967) → tentacle backport [#71041](https://github.com/ceph/ceph/pull/71041), merged 2026-08-25, seven days after v20.2.4 was tagged — **in v20.2.5, retired from the overlay** | 109 crash dumps; HEALTH_ERR when archiving raced with new arrivals | cherry-pick `88a54adccf4`, 1 file — **Python half only**, see below |
 | 3 | ganesha answers `OP_GET_DIR_DELEGATION` (opcode 46) with `OP_ILLEGAL`; a kernel-7.0 NFS client turns that into `EREMOTEIO` | fixed in nfs-ganesha **V9.11**; the image carries **V5.9** | ~13% of `ls` calls exit non-zero on 7.0 clients (tenant 6.8 nodes are clean) | upgrade the CentOS Storage SIG package |
 
 ### What #2 does *not* include
@@ -45,36 +48,36 @@ Upgrading: libntirpc  nfs-ganesha  nfs-ganesha-ceph  nfs-ganesha-rados-grace
 ## Building
 
 ```bash
-git checkout v20.2.4-fivetime
+git checkout v20.2.5-fivetime
 docker build -f container/Containerfile.fivetime -t ceph:local .
 ```
 
-The build context is three files, not the ceph tree: `Containerfile.fivetime.dockerignore`
+The build context is two files, not the ceph tree: `Containerfile.fivetime.dockerignore`
 cuts it from roughly a gigabyte to 60 kB. Requires BuildKit, which honours a
 per-Dockerfile ignore file.
 
 The build **fails** rather than producing an image that only looks patched: it
 greps for the removed slash-join, for `InternalIP`, for the node-proxy guard,
-byte-compiles all three files, and asserts `nfs-ganesha >= GANESHA_MIN_VERSION`.
+byte-compiles both files, and asserts `nfs-ganesha >= GANESHA_MIN_VERSION`.
 
 ## CI
 
-`.github/workflows/build-fivetime-image.yml`, on push to `v20.2.4-fivetime` or
+`.github/workflows/build-fivetime-image.yml`, on push to `v20.2.5-fivetime` or
 by dispatch. It builds with `--load`, **verifies the finished image, and only
 then pushes** — a cache-served layer whose input changed is exactly what a
 post-push check would miss.
 
 Two tags per build:
 
-- `ghcr.io/fivetime/ceph:v20.2.4-fivetime` — moving, for humans
-- `ghcr.io/fivetime/ceph:v20.2.4-fivetime-<sha>` — pinned
+- `ghcr.io/fivetime/ceph:v20.2.5-fivetime` — moving, for humans
+- `ghcr.io/fivetime/ceph:v20.2.5-fivetime-<sha>` — pinned
 
 **Use the pinned tag in `CephCluster.spec.cephVersion.image`.** A tag that moves
 under Rook is an unplanned restart of every mon, mgr, OSD, MDS and NFS pod.
 
 Dispatch has a guard: `workflow_dispatch` requires the workflow file on the
 default branch, which means it can also be dispatched *with* the default branch
-selected. `main` is ceph 21.0.0; copying its mgr Python onto a 20.2.4 image
+selected. `main` is ceph 21.0.0; copying its mgr Python onto a 20.2.5 image
 would produce something that starts and misbehaves. The job compares the source
 tree's `project(... VERSION)` against the base image tag and refuses a mismatch.
 
@@ -98,17 +101,17 @@ behaviour: a kernel-7.0 client's `ls` in a loop should stop returning non-zero.
 
 This overlay is meant to be thrown away, and it is built to say so. Its first
 build step inspects the base image and **fails** if the base already carries any
-of the three fixes, naming which one — copying our v20.2.4-era mgr Python onto a
+of the fixes, naming which one — copying our v20.2.5-era mgr Python onto a
 newer base would otherwise overwrite a fixed file with a stale one and print
 nothing:
 
 ```
-ERROR: base image quay.io/ceph/ceph:v20.2.5 already carries: ceph/ceph#69250(mgr/rook)
+ERROR: base image quay.io/ceph/ceph:v20.2.6 already carries: ceph/ceph#69250(mgr/rook)
 This overlay has outlived that part. Retire it instead of rebuilding.
 ```
 
 When that fires, do not delete the check. Either drop the COPY for the part
-upstream has taken over, or — once **all three** pass — stop building this
+upstream has taken over, or — once **all** pass — stop building this
 entirely and point `CephCluster.spec.cephVersion.image` back at the official tag.
 
 The exit condition is one command against a candidate official image, and needs
@@ -121,7 +124,7 @@ docker run --rm --entrypoint bash quay.io/ceph/ceph:vX.Y.Z -c '
   ganesha.nfsd -v'                                                                   # want >= V9.11
 ```
 
-Nothing here needs periodic attention in the meantime. The branch is three
+Nothing here needs periodic attention in the meantime. The branch is four
 commits on a frozen tag: it does not track upstream, does not need rebasing, and
 the image does not need rebuilding. The only work is the day it is retired.
 

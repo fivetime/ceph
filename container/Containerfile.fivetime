@@ -1,9 +1,11 @@
-# Ceph v20.2.4 plus the three upstream fixes this cluster needs, none of which
-# are in any released tag. This is an overlay on the official image, not a
-# source build, because that is the shape the three fixes actually have: two are
-# mgr Python files that the image ships verbatim, and the third is a package.
+# Ceph v20.2.5 plus the two fixes this cluster needs that are in no tentacle
+# release. This is an overlay on the official image, not a source build,
+# because that is the shape the fixes actually have: one is mgr Python that the
+# image ships verbatim, and the other is a package. (The v20.2.4 overlay carried
+# a third, number 2 below; v20.2.5 has it.)
 #
-#   1. ceph/ceph#69250 -- open upstream at the time of this build.
+#   1. ceph/ceph#69250 -- merged into main on 2026-09-24, not backported to
+#      tentacle, so not in v20.2.5.
 #      mgr/rook joins every address of a k8s Node with "/" into HostSpec.addr,
 #      so `ceph nfs cluster info` cannot resolve it:
 #        Error EINVAL: Cannot resolve IP for host
@@ -12,30 +14,27 @@
 #      blocks the Manila NFS integration. Everything else about the NFS service
 #      works: cluster ls, export create, export ls, export info.
 #
-#   2. ceph/ceph#70967, tentacle backport #71041 -- merged into the tentacle
-#      branch on 2026-08-25, seven days after v20.2.4 was tagged, so it is in no
-#      release. mgr/prometheus called node_proxy_fullreport() on every scrape;
+#   2. RETIRED, v20.2.5 carries it: ceph/ceph#70967, tentacle backport #71041
+#      -- merged into the tentacle branch on 2026-08-25, seven days after
+#      v20.2.4 was tagged. mgr/prometheus called node_proxy_fullreport() on every scrape;
 #      the rook orchestrator does not implement it, and mgr recorded a crash
 #      dump for each one. This cluster collected 109 of them and went HEALTH_ERR
 #      when archiving them raced with new ones arriving.
-#      Only the Python half is here. The backport's other two commits,
-#      03272001c80 and 3ddab990f00, change src/mgr/ActivePyModules.cc and would
-#      need a full ceph build. Those stop mgr recording a crash *if* the call
-#      happens; this Python guard stops the call happening at all, which is the
-#      half that removes the symptom. If the C++ half is ever wanted, this
-#      overlay is the wrong tool -- build ceph from container/Containerfile.
+#      The v20.2.4 overlay copied the Python half of that backport. The base
+#      now has all of it, so nothing is copied; the build only checks that the
+#      guard is there.
 #
 #   3. nfs-ganesha answers OP_GET_DIR_DELEGATION (opcode 46) with OP_ILLEGAL,
 #      and a kernel-7.0 NFS client turns that into EREMOTEIO on readdir (~13% of
 #      `ls` calls, entries all correct, exit code non-zero). Nothing to patch in
 #      ceph: upstream ganesha changed that dispatch entry to nfs4_op_notsupp in
-#      V9.11, and the image carries V5.9 only because that is what the CentOS
-#      Storage SIG had built for el9s when the image was made. So install a
+#      V9.11, and the image carries V5.9 because the tentacle Containerfile
+#      still pins the nfsganesha-5 repository (ceph/ceph#71767 would move it). So install a
 #      newer build of the same SIG package.
 #
-# Build context is deliberately three files -- see Containerfile.fivetime.dockerignore.
+# Build context is deliberately two files -- see Containerfile.fivetime.dockerignore.
 
-ARG BASE_IMAGE=quay.io/ceph/ceph:v20.2.4
+ARG BASE_IMAGE=quay.io/ceph/ceph:v20.2.5
 FROM ${BASE_IMAGE}
 # Re-declared: an ARG from before the first FROM is out of scope inside the
 # stage, and the retirement check below names the base image in its error.
@@ -52,8 +51,8 @@ ARG GANESHA_SIG_STREAM=9
 ARG GANESHA_MIN_VERSION=9.11
 
 # This overlay is meant to be thrown away, and the moment to throw it away is a
-# build against a base that already carries one of the three fixes. The mgr
-# Python here is cut from v20.2.4; copying it onto a newer base would overwrite
+# build against a base that already carries one of the fixes. The mgr
+# Python here is cut from v20.2.5; copying it onto a newer base would overwrite
 # a fixed file with a stale one and say nothing. So check the base first and
 # refuse, naming the part that has become redundant.
 #
@@ -65,7 +64,7 @@ RUN set -eu; \
     grep -q 'join(\[addr.address' /usr/share/ceph/mgr/rook/rook_cluster.py \
       || stale="${stale} ceph/ceph#69250(mgr/rook)"; \
     grep -q 'node-proxy is only implemented by the cephadm' /usr/share/ceph/mgr/prometheus/module.py \
-      && stale="${stale} ceph/ceph#70967(mgr/prometheus)" || true; \
+      || { echo "ERROR: base image ${BASE_IMAGE} lacks ceph/ceph#70967 (mgr/prometheus); this overlay no longer carries it. Use a v20.2.5 or newer base."; exit 1; }; \
     v="$(rpm -q --qf '%{VERSION}' nfs-ganesha 2>/dev/null || echo 0)"; \
     [ "$(printf '%s\n%s\n' "${GANESHA_MIN_VERSION}" "$v" | sort -V | head -1)" = "${GANESHA_MIN_VERSION}" ] \
       && stale="${stale} nfs-ganesha(base已是 ${v})" || true; \
@@ -74,13 +73,12 @@ RUN set -eu; \
         echo "This overlay has outlived that part. Retire it instead of rebuilding."; \
         exit 1; \
     fi; \
-    echo "base still needs all three fixes; proceeding"
+    echo "base still needs both fixes; proceeding"
 
-# 1 and 2. The image ships these as plain source; there is no __pycache__ under
+# 1. The image ships these as plain source; there is no __pycache__ under
 # /usr/share/ceph/mgr, so replacing the file is the whole change.
 COPY src/pybind/mgr/nfs/cluster.py        /usr/share/ceph/mgr/nfs/cluster.py
 COPY src/pybind/mgr/rook/rook_cluster.py  /usr/share/ceph/mgr/rook/rook_cluster.py
-COPY src/pybind/mgr/prometheus/module.py  /usr/share/ceph/mgr/prometheus/module.py
 
 # 3. centos-release-nfs-ganesha<N> brings both the repo definition and the SIG
 # signing key, so this stays a signed path -- the image has no Storage SIG key
@@ -104,8 +102,7 @@ RUN set -eux; \
     grep -q 'node-proxy is only implemented by the cephadm' /usr/share/ceph/mgr/prometheus/module.py; \
     python3 -m py_compile \
         /usr/share/ceph/mgr/nfs/cluster.py \
-        /usr/share/ceph/mgr/rook/rook_cluster.py \
-        /usr/share/ceph/mgr/prometheus/module.py; \
+        /usr/share/ceph/mgr/rook/rook_cluster.py; \
     find /usr/share/ceph/mgr -name __pycache__ -prune -exec rm -rf {} +; \
     v="$(rpm -q --qf '%{VERSION}' nfs-ganesha)"; \
     echo "nfs-ganesha ${v}, floor ${GANESHA_MIN_VERSION}"; \
@@ -113,6 +110,6 @@ RUN set -eux; \
     ceph --version
 
 LABEL org.opencontainers.image.title="ceph (fivetime)" \
-      org.opencontainers.image.description="Ceph v20.2.4 with ceph/ceph#69250, the Python half of #71041, and nfs-ganesha >= 9.11" \
+      org.opencontainers.image.description="Ceph v20.2.5 with ceph/ceph#69250 and nfs-ganesha >= 9.11" \
       org.opencontainers.image.source="https://github.com/fivetime/ceph" \
-      io.fivetime.ceph.fixes="ceph/ceph#69250; ceph/ceph#70967 (python half, via #71041); nfs-ganesha GET_DIR_DELEGATION -> nfs4_op_notsupp"
+      io.fivetime.ceph.fixes="ceph/ceph#69250; nfs-ganesha GET_DIR_DELEGATION -> nfs4_op_notsupp"
