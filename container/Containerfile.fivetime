@@ -83,7 +83,7 @@ COPY src/mds/CInode.cc src/mds/CInode.h src/mds/Server.cc src/mds/Server.h \
 # An MDS built with -DWITH_TESTS=OFF dies in its constructor on that library.
 # So the tests stay on here, as in the spec; they are configured, not built.
 #
-# A compile job takes up to about 4 GB (src/msg/Message.cc with -flto): give
+# A compile job takes up to about 4 GB (the messages, with -flto): give
 # fewer jobs than CPUs where memory is short.
 ARG BUILD_JOBS=
 RUN set -eux; \
