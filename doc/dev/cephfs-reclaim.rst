@@ -53,7 +53,7 @@ CEPH_RECLAIM_LOCKS
    the new session, once it has the uuid of the old one, takes a file
    lock, what is kept of the old session in that range gives way to it.
    What is left is released when the client calls ceph_finish_reclaim,
-   or by the MDS after ``mds_reclaim_locks_timeout``.
+   or by the MDS after the ``session_autoclose`` of the file system.
 
    An NFS server whose clients reclaim their locks after its restart
    uses this to keep the clients of other NFS servers from taking those

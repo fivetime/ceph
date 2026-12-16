@@ -514,8 +514,9 @@ void Server::hold_session_locks(Session *target, std::string_view uuid)
 {
   client_t client = target->get_client();
   auto& held = reclaim_locks[std::string(uuid)];
+  // for as long as the session would have been kept, had it gone silent
   held.expires = clock::now() +
-    g_conf().get_val<std::chrono::seconds>("mds_reclaim_locks_timeout");
+    std::chrono::seconds(mds->mdsmap->get_session_autoclose().sec());
   held.clients.insert(client);
 
   unsigned n = 0;
