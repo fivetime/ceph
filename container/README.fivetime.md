@@ -35,10 +35,23 @@ and nothing else from it:
 
 The monitors, the OSDs, the manager, `libceph-common` and `librados` are the
 official builds. That is why the build has to follow `ceph.spec` exactly: the
-MDS shares classes with `libceph-common`, and a build with other options (no
-tracing, for one) gives them another layout and crashes on start. The image
-checks that `rpm -V` reports these two files and no other, that both find all
-their libraries, and that `ceph-mds --version` is that of `ceph-osd`.
+MDS shares classes with `libceph-common`, and a build with other options gives
+them another layout. `-DWITH_TESTS=OFF` is enough: the release is built with
+the tests, `Messenger` and `Connection` have members for them
+(`UNIT_TESTS_BUILT`), and an MDS built without dies in its constructor, the
+manager with it as soon as it loads libcephfs. Nothing shows that before the
+daemons start: `ceph-mds --version` works.
+
+So the workflow does not only look at the files. It runs
+`container/fivetime-smoke.sh` in the image before it pushes: a monitor, a
+manager, an OSD and the MDS have to come up, the manager has to list the
+volume (through libcephfs), and `fivetime-smoke.py` takes locks, lets the
+client die, reclaims with `CEPH_RECLAIM_LOCKS` and checks who gets which lock.
+Run it by hand the same way:
+
+```console
+podman run --rm --network none -v $PWD/container:/c:ro --entrypoint bash <image> /c/fivetime-smoke.sh
+```
 
 `/usr/share/ceph/fivetime/libcephfs.h` is the header that goes with this
 libcephfs. The nfs-ganesha image builds against it: the `libcephfs-devel` of

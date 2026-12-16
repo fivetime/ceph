@@ -52,7 +52,6 @@ FROM ${BUILD_IMAGE} AS build
 # serves it (it publishes no checksum; this is the one of 2026-12-16).
 ARG CEPH_VERSION=20.2.5
 ARG CEPH_TARBALL_SHA256=916161d371d2f41a567ea78c0279ef2515021779a06ea223c1900a001052f783
-ARG BUILD_JOBS=
 
 RUN set -eux; \
     dnf -y install dnf-plugins-core epel-release; \
@@ -77,9 +76,16 @@ COPY src/mds/CInode.cc src/mds/CInode.h src/mds/Server.cc src/mds/Server.h \
      src/mds/SessionMap.h src/mds/flock.cc src/mds/flock.h /src/src/mds/
 
 # The compiler, the flags and the options of the %build of ceph.spec for el9,
-# without the RGW and the man pages. A different compiler or other options
-# could give the classes that the MDS shares with libceph-common another
-# layout than they have in the library of the base image.
+# without the RGW and the man pages. Other options can give the classes that
+# the MDS shares with libceph-common another layout than they have in the
+# library of the base image. WITH_TESTS is one: the release is built with the
+# tests, and Messenger and Connection have members for them (UNIT_TESTS_BUILT).
+# An MDS built with -DWITH_TESTS=OFF dies in its constructor on that library.
+# So the tests stay on here, as in the spec; they are configured, not built.
+#
+# A compile job takes up to about 4 GB (src/msg/Message.cc with -flto): give
+# fewer jobs than CPUs where memory is short.
+ARG BUILD_JOBS=
 RUN set -eux; \
     . /opt/rh/gcc-toolset-13/enable; \
     flags="$(rpm --undefine _annotated_build --eval '%{optflags}')"; \
@@ -101,7 +107,7 @@ RUN set -eux; \
         -DBOOST_J:STRING="$jobs" -DWITH_FMT_HEADER_ONLY:BOOL=ON -DWITH_SYSTEM_UTF8PROC:BOOL=ON \
         -DWITH_SYSTEM_QATLIB:BOOL=ON -DWITH_SYSTEM_QATZIP:BOOL=ON -DWITH_GRAFANA:BOOL=ON \
         -DCEPHADM_BUNDLED_DEPENDENCIES=pip \
-        -DWITH_RADOSGW:BOOL=OFF -DWITH_TESTS:BOOL=OFF; \
+        -DWITH_RADOSGW:BOOL=OFF; \
     ninja -j"$jobs" ceph-mds cephfs; \
     mkdir /out; \
     strip -g -o /out/ceph-mds bin/ceph-mds; \
