@@ -1,7 +1,9 @@
 # Upstream ceph carries no image-building CI in this repo: container/build.sh is
 # driven from ceph's own release tooling, and the workflows on main are all PR
 # hygiene. This one builds the overlay described in container/Containerfile.fivetime
-# -- ceph v20.2.5 plus ceph/ceph#69250 and an nfs-ganesha new enough to answer GET_DIR_DELEGATION with NOTSUPP.
+# -- ceph v20.2.5 plus ceph/ceph#69250, an nfs-ganesha new enough to answer GET_DIR_DELEGATION with NOTSUPP,
+# and an MDS and a libcephfs with CEPH_RECLAIM_LOCKS, which the first stage of the Containerfile
+# compiles: that is most of the two to three hours that a run takes.
 #
 # The image is verified before it is pushed, not after: an image that only looks
 # patched is the failure worth spending a step on.
@@ -9,12 +11,15 @@ name: fivetime ceph image
 
 on:
   push:
-    branches: ["v20.2.5-fivetime"]
+    branches: ["v20.2.5-fivetime", "v20.2.5-fivetime-reclaim"]
     paths:
       - "container/Containerfile.fivetime"
       - "container/Containerfile.fivetime.dockerignore"
       - "src/pybind/mgr/nfs/cluster.py"
       - "src/pybind/mgr/rook/rook_cluster.py"
+      - "src/client/**"
+      - "src/include/**"
+      - "src/mds/**"
       - ".github/workflows/build-fivetime-image.yml"
   workflow_dispatch:
     inputs:
@@ -43,10 +48,15 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 1
+
+      # The compile needs about 12 GB beside the two images.
+      - name: Make room
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
 
       - name: Work out image and tags
         id: meta
@@ -70,7 +80,25 @@ jobs:
             echo "moving=${image}:${ver}-fivetime"
             echo "pinned=${image}:${ver}-fivetime-${sha}"
             echo "push=$push"
+            # The moving tag belongs to the branch that production follows.
+            if [ "${{ github.ref_name }}" = "v20.2.5-fivetime" ]; then echo "move=true"; else echo "move=false"; fi
           } >> "$GITHUB_OUTPUT"
+
+      # The first stage compiles the release tarball with the files that the Containerfile
+      # copies over it. A file that this branch changes and the Containerfile does not copy
+      # would be left out of the image without a word.
+      - name: Check that the Containerfile copies every source file that differs from the release
+        run: |
+          set -eu
+          tag="v${{ steps.meta.outputs.version }}"
+          git fetch -q --depth 1 https://github.com/ceph/ceph.git "refs/tags/${tag}:refs/tags/${tag}"
+          git diff --name-only "$tag" HEAD -- src ':!src/pybind/mgr' ':!src/test' | sort > /tmp/changed
+          sed -n '/^FROM .* AS build/,/^FROM \${BASE_IMAGE}$/p' container/Containerfile.fivetime \
+            | grep -oE 'src/[A-Za-z0-9_./-]+\.(cc|h)' | grep -v '^src/src/' | sort -u > /tmp/copied
+          grep '^!src/' container/Containerfile.fivetime.dockerignore | cut -c2- | grep -v '^src/pybind/' | sort > /tmp/context
+          echo "changed:"; cat /tmp/changed
+          diff /tmp/changed /tmp/copied
+          diff /tmp/changed /tmp/context
 
       # workflow_dispatch needs this file on the default branch to be dispatchable
       # at all, which means it can also be dispatched *with* the default branch as
@@ -125,6 +153,12 @@ jobs:
             grep -q InternalIP /usr/share/ceph/mgr/rook/rook_cluster.py
             grep -q "node-proxy is only implemented by the cephadm" /usr/share/ceph/mgr/prometheus/module.py
             rpm -q nfs-ganesha nfs-ganesha-ceph
+            grep -qa " holding the locks of " /usr/bin/ceph-mds
+            test "$(rpm -V ceph-mds libcephfs2 | wc -l)" = 2
+            ! ldd /usr/bin/ceph-mds /usr/lib64/libcephfs.so.2.0.0 | grep "not found"
+            test "$(ceph-mds --version)" = "$(ceph-osd --version)"
+            python3 -c "import cephfs; cephfs.LibCephFS().version()"
+            grep -q "define CEPH_RECLAIM_LOCKS" /usr/share/ceph/fivetime/libcephfs.h
             ganesha.nfsd -v
             ceph --version
           '
@@ -134,7 +168,7 @@ jobs:
         run: |
           set -eux
           docker push "${{ steps.meta.outputs.pinned }}"
-          docker push "${{ steps.meta.outputs.moving }}"
+          if [ "${{ steps.meta.outputs.move }}" = "true" ]; then docker push "${{ steps.meta.outputs.moving }}"; fi
 
       - name: Summary
         if: always()

@@ -1,5 +1,17 @@
-# The overlay needs exactly two files. Without this the build context is the
-# whole ceph tree plus .git, roughly a gigabyte, for 60 kB of payload.
+# The image needs these files only. Without this the build context is the
+# whole ceph tree plus .git, roughly a gigabyte.
 **
 !src/pybind/mgr/nfs/cluster.py
 !src/pybind/mgr/rook/rook_cluster.py
+# The files in which the MDS and libcephfs differ from the release.
+!src/client/Client.cc
+!src/client/Client.h
+!src/include/ceph_fs.h
+!src/include/cephfs/libcephfs.h
+!src/mds/CInode.cc
+!src/mds/CInode.h
+!src/mds/Server.cc
+!src/mds/Server.h
+!src/mds/SessionMap.h
+!src/mds/flock.cc
+!src/mds/flock.h

@@ -1,8 +1,9 @@
-# `Containerfile.fivetime` — ceph v20.2.5 with two fixes that are in no tentacle release
+# `Containerfile.fivetime` — ceph v20.2.5 with three changes that are in no tentacle release
 
-This is an **overlay** on `quay.io/ceph/ceph:v20.2.5`, not a source build. That
-is not a shortcut: it is the shape the fixes actually have. One is mgr Python that the official
-image ships verbatim, and the other is not a ceph change at all.
+This is an **overlay** on `quay.io/ceph/ceph:v20.2.5`. That is not a shortcut:
+it is the shape the changes actually have. One is mgr Python that the official
+image ships verbatim, one is not a ceph change at all, and the third touches
+two binaries, which are compiled and replaced (#4).
 
 The overlay on v20.2.4 carried three fixes. Number 2 in the table below is in
 v20.2.5, so this overlay no longer copies it and only checks that the base has
@@ -15,6 +16,41 @@ it. The table keeps the row for the record.
 | 1 | `mgr/rook` joins every address of a k8s Node with `/` into `HostSpec.addr`, so `ceph nfs cluster info` cannot resolve it | [ceph/ceph#69250](https://github.com/ceph/ceph/pull/69250), merged into main 2026-09-24, **no tentacle backport** | Manila's `_get_export_ips()` calls exactly that — **the Manila NFS integration is blocked on this one defect** | cherry-pick `7ac32114d88`, 2 production files |
 | 2 | `mgr/prometheus` calls `node_proxy_fullreport()` every scrape; the rook orchestrator does not implement it and mgr records a crash dump per call | [#70967](https://github.com/ceph/ceph/pull/70967) → tentacle backport [#71041](https://github.com/ceph/ceph/pull/71041), merged 2026-08-25, seven days after v20.2.4 was tagged — **in v20.2.5, retired from the overlay** | 109 crash dumps; HEALTH_ERR when archiving raced with new arrivals | cherry-pick `88a54adccf4`, 1 file — **Python half only**, see below |
 | 3 | ganesha answers `OP_GET_DIR_DELEGATION` (opcode 46) with `OP_ILLEGAL`; a kernel-7.0 NFS client turns that into `EREMOTEIO` | fixed in nfs-ganesha **V9.11**; the image carries **V5.9** | ~13% of `ls` calls exit non-zero on 7.0 clients (tenant 6.8 nodes are clean) | upgrade the CentOS Storage SIG package |
+
+| 4 | An NFS server that restarts loses the file locks of its clients, or all NFS servers have to enter a grace period for it | not upstream; branch `wip-reclaim-locks`, `doc/dev/cephfs-reclaim.rst` | several active NFS servers on one file system are not usable for clients that lock | **compiled**: `ceph-mds` and `libcephfs.so` only, see below |
+
+### Why #4 is a build, and what it replaces
+
+`CEPH_RECLAIM_LOCKS` is C++ in the MDS and in libcephfs, so here the overlay
+does compile. The first stage of the Containerfile takes the release tarball,
+copies over it the files in which this tree differs, and builds two targets
+with the compiler, the flags and the cmake options of the `%build` of
+`ceph.spec` for el9: `ceph-mds` and `cephfs`. The image takes these two files
+and nothing else from it:
+
+| File | Package it replaces a file of |
+|---|---|
+| `/usr/bin/ceph-mds` | `ceph-mds` |
+| `/usr/lib64/libcephfs.so.2.0.0` | `libcephfs2` |
+
+The monitors, the OSDs, the manager, `libceph-common` and `librados` are the
+official builds. That is why the build has to follow `ceph.spec` exactly: the
+MDS shares classes with `libceph-common`, and a build with other options (no
+tracing, for one) gives them another layout and crashes on start. The image
+checks that `rpm -V` reports these two files and no other, that both find all
+their libraries, and that `ceph-mds --version` is that of `ceph-osd`.
+
+`/usr/share/ceph/fivetime/libcephfs.h` is the header that goes with this
+libcephfs. The nfs-ganesha image builds against it: the `libcephfs-devel` of
+the release has no `CEPH_RECLAIM_LOCKS`.
+
+The compile is two to three hours on a GitHub runner. The list of files that
+the Containerfile copies is checked against `git diff v20.2.5` by the
+workflow, so that a change to another file cannot be left out unnoticed.
+
+An MDS without the change answers `-EINVAL` to the flag, and Ganesha then
+falls back to what it did before. So the MDS daemons and the NFS servers can be
+moved to this image in either order.
 
 ### What #2 does *not* include
 

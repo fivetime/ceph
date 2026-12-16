@@ -32,9 +32,85 @@
 #      still pins the nfsganesha-5 repository (ceph/ceph#71767 would move it). So install a
 #      newer build of the same SIG package.
 #
-# Build context is deliberately two files -- see Containerfile.fivetime.dockerignore.
+#   4. Not upstream: the MDS keeps the file locks of a session that its
+#      successor reclaims with CEPH_RECLAIM_LOCKS, so that an NFS server that
+#      restarts does not lose the locks of its clients, and the other NFS
+#      servers need no grace period (doc/dev/cephfs-reclaim.rst). This one is
+#      C++, in the MDS and in libcephfs. The first stage builds these two from
+#      the release tarball with the files of this tree that differ, the way the
+#      release itself is built, and the image takes ceph-mds and libcephfs.so
+#      from it. Every other daemon and library, libceph-common included, stays
+#      the official build: the change adds nothing to what they share.
+#
+# The build context is the files named in Containerfile.fivetime.dockerignore.
 
 ARG BASE_IMAGE=quay.io/ceph/ceph:v20.2.5
+ARG BUILD_IMAGE=quay.io/centos/centos:stream9
+
+FROM ${BUILD_IMAGE} AS build
+# The release that BASE_IMAGE carries, and its tarball as download.ceph.com
+# serves it (it publishes no checksum; this is the one of 2026-12-16).
+ARG CEPH_VERSION=20.2.5
+ARG CEPH_TARBALL_SHA256=916161d371d2f41a567ea78c0279ef2515021779a06ea223c1900a001052f783
+ARG BUILD_JOBS=
+
+RUN set -eux; \
+    dnf -y install dnf-plugins-core epel-release; \
+    dnf config-manager --set-enabled crb; \
+    dnf -y install ninja-build patchelf rpm-build; \
+    curl -fsSL -o /ceph.tar.gz "https://download.ceph.com/tarballs/ceph-${CEPH_VERSION}.tar.gz"; \
+    echo "${CEPH_TARBALL_SHA256}  /ceph.tar.gz" | sha256sum -c -; \
+    mkdir /src; tar -xzf /ceph.tar.gz -C /src --strip-components=1; rm /ceph.tar.gz; \
+    # Arrow and Parquet are for the RGW, which is not built here, and EPEL
+    # cannot install them beside the thrift that the rest needs.
+    sed -e '/BuildRequires: *libarrow-devel/d' -e '/BuildRequires: *parquet-libs-devel/d' \
+        /src/ceph.spec > /tmp/ceph.spec; \
+    dnf -y builddep --nobest /tmp/ceph.spec; \
+    dnf clean all; rm -rf /var/cache/dnf
+
+# The files in which this tree differs from the release, for the MDS and for
+# libcephfs. The workflow checks that this list is complete.
+COPY src/client/Client.cc src/client/Client.h      /src/src/client/
+COPY src/include/ceph_fs.h                         /src/src/include/
+COPY src/include/cephfs/libcephfs.h                /src/src/include/cephfs/
+COPY src/mds/CInode.cc src/mds/CInode.h src/mds/Server.cc src/mds/Server.h \
+     src/mds/SessionMap.h src/mds/flock.cc src/mds/flock.h /src/src/mds/
+
+# The compiler, the flags and the options of the %build of ceph.spec for el9,
+# without the RGW and the man pages. A different compiler or other options
+# could give the classes that the MDS shares with libceph-common another
+# layout than they have in the library of the base image.
+RUN set -eux; \
+    . /opt/rh/gcc-toolset-13/enable; \
+    flags="$(rpm --undefine _annotated_build --eval '%{optflags}')"; \
+    export CFLAGS="$flags" CXXFLAGS="$flags"; \
+    export LDFLAGS="$(rpm --undefine _annotated_build --eval '%{build_ldflags}')"; \
+    jobs="${BUILD_JOBS:-$(nproc)}"; \
+    mkdir /src/build; cd /src/build; \
+    cmake -GNinja .. \
+        -DCMAKE_EXE_LINKER_FLAGS=-lstdc++ \
+        -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR:PATH=/usr/lib64 \
+        -DCMAKE_INSTALL_LIBEXECDIR:PATH=/usr/libexec -DCMAKE_INSTALL_LOCALSTATEDIR:PATH=/var \
+        -DCMAKE_INSTALL_SYSCONFDIR:PATH=/etc -DCMAKE_INSTALL_MANDIR:PATH=/usr/share/man \
+        -DCMAKE_INSTALL_DOCDIR:PATH=/usr/share/doc/ceph -DCMAKE_INSTALL_INCLUDEDIR:PATH=/usr/include \
+        -DSYSTEMD_SYSTEM_UNIT_DIR:PATH=/usr/lib/systemd/system \
+        -DWITH_MANPAGE:BOOL=OFF -DWITH_PYTHON3:STRING=3.9 -DWITH_MGR_DASHBOARD_FRONTEND:BOOL=OFF \
+        -DWITH_SELINUX:BOOL=ON -DWITH_LTTNG:BOOL=ON -DWITH_BABELTRACE:BOOL=ON -DWITH_OCF:BOOL=ON \
+        -DWITH_CEPHFS_SHELL:BOOL=ON -DWITH_LIBRADOSSTRIPER:BOOL=ON \
+        -DWITH_RBD_RWL:BOOL=ON -DWITH_RBD_SSD_CACHE:BOOL=ON -DWITH_SYSTEM_PMDK:BOOL=ON \
+        -DBOOST_J:STRING="$jobs" -DWITH_FMT_HEADER_ONLY:BOOL=ON -DWITH_SYSTEM_UTF8PROC:BOOL=ON \
+        -DWITH_SYSTEM_QATLIB:BOOL=ON -DWITH_SYSTEM_QATZIP:BOOL=ON -DWITH_GRAFANA:BOOL=ON \
+        -DCEPHADM_BUNDLED_DEPENDENCIES=pip \
+        -DWITH_RADOSGW:BOOL=OFF -DWITH_TESTS:BOOL=OFF; \
+    ninja -j"$jobs" ceph-mds cephfs; \
+    mkdir /out; \
+    strip -g -o /out/ceph-mds bin/ceph-mds; \
+    strip -g -o /out/libcephfs.so.2.0.0 lib/libcephfs.so.2.0.0; \
+    # as "make install" leaves them
+    patchelf --set-rpath /usr/lib64/ceph /out/ceph-mds; \
+    patchelf --set-rpath /usr/lib64/ceph /out/libcephfs.so.2.0.0; \
+    cd /; rm -rf /src/build
+
 FROM ${BASE_IMAGE}
 # Re-declared: an ARG from before the first FROM is out of scope inside the
 # stage, and the retirement check below names the base image in its error.
@@ -73,7 +149,9 @@ RUN set -eu; \
         echo "This overlay has outlived that part. Retire it instead of rebuilding."; \
         exit 1; \
     fi; \
-    echo "base still needs both fixes; proceeding"
+    ! grep -qa ' holding the locks of ' /usr/bin/ceph-mds \
+      || { echo "ERROR: base image ${BASE_IMAGE} already has CEPH_RECLAIM_LOCKS; drop the build stage."; exit 1; }; \
+    echo "base still needs the fixes; proceeding"
 
 # 1. The image ships these as plain source; there is no __pycache__ under
 # /usr/share/ceph/mgr, so replacing the file is the whole change.
@@ -94,6 +172,13 @@ RUN set -eux; \
     dnf clean all; \
     rm -rf /var/cache/dnf
 
+# 4. The MDS and libcephfs with CEPH_RECLAIM_LOCKS. The header goes with them
+# for those who build against this libcephfs (the nfs-ganesha image): the
+# libcephfs-devel package of the release does not have the flag.
+COPY --from=build /out/ceph-mds            /usr/bin/ceph-mds
+COPY --from=build /out/libcephfs.so.2.0.0  /usr/lib64/libcephfs.so.2.0.0
+COPY src/include/cephfs/libcephfs.h        /usr/share/ceph/fivetime/libcephfs.h
+
 # Fail the build rather than ship an image that looks patched and is not. Each
 # check is the same one used to diagnose the defect in the first place.
 RUN set -eux; \
@@ -107,9 +192,17 @@ RUN set -eux; \
     v="$(rpm -q --qf '%{VERSION}' nfs-ganesha)"; \
     echo "nfs-ganesha ${v}, floor ${GANESHA_MIN_VERSION}"; \
     [ "$(printf '%s\n%s\n' "${GANESHA_MIN_VERSION}" "${v}" | sort -V | head -1)" = "${GANESHA_MIN_VERSION}" ]; \
-    ceph --version
+    ceph --version; \
+    # The two files are of this build, they find every library in the image,
+    # and they are the release that the rest of the image is.
+    grep -qa ' holding the locks of ' /usr/bin/ceph-mds; \
+    ! ldd /usr/bin/ceph-mds /usr/lib64/libcephfs.so.2.0.0 | grep 'not found'; \
+    test "$(ceph-mds --version)" = "$(ceph-osd --version)"; \
+    python3 -c 'import cephfs; print("libcephfs", cephfs.LibCephFS().version())'; \
+    grep -q 'define CEPH_RECLAIM_LOCKS' /usr/share/ceph/fivetime/libcephfs.h; \
+    test "$(rpm -V ceph-mds libcephfs2 | awk '{print $NF}' | sort | tr '\n' ' ')" = "/usr/bin/ceph-mds /usr/lib64/libcephfs.so.2.0.0 "
 
 LABEL org.opencontainers.image.title="ceph (fivetime)" \
-      org.opencontainers.image.description="Ceph v20.2.5 with ceph/ceph#69250 and nfs-ganesha >= 9.11" \
+      org.opencontainers.image.description="Ceph v20.2.5 with ceph/ceph#69250, nfs-ganesha >= 9.11 and CEPH_RECLAIM_LOCKS" \
       org.opencontainers.image.source="https://github.com/fivetime/ceph" \
-      io.fivetime.ceph.fixes="ceph/ceph#69250; nfs-ganesha GET_DIR_DELEGATION -> nfs4_op_notsupp"
+      io.fivetime.ceph.fixes="ceph/ceph#69250; nfs-ganesha GET_DIR_DELEGATION -> nfs4_op_notsupp; CEPH_RECLAIM_LOCKS (mds, libcephfs)"
