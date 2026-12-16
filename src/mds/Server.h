@@ -398,7 +398,7 @@ public:
    */
   struct ReclaimLocks {
     std::set<client_t> clients;
-    std::set<CInode*> inodes;	// each holds PIN_RECLAIMLOCKS
+    std::set<CInode*> inodes;	// each holds PIN_RECLAIMLOCKS and an auth pin
     clock::time_point expires;
   };
   std::map<std::string, ReclaimLocks, std::less<>> reclaim_locks;

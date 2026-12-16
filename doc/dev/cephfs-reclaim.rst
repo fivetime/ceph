@@ -65,9 +65,13 @@ CEPH_RECLAIM_LOCKS
    start again with CEPH_RECLAIM_RESET.
 
    Limits: the locks are kept in the memory of the MDS, so they are lost
-   as before when the MDS fails over while they are kept. Nothing is
-   kept when ``max_mds`` is more than 1. Open files, and the caps of the
-   old session, are released as with CEPH_RECLAIM_RESET.
+   as before when the MDS fails over while they are kept. An inode
+   with such locks is not exported to another MDS rank until they are
+   released. With more than one active MDS only the first rank that
+   the client asks keeps locks: it has the old client blocklisted, upon
+   which the other ranks drop the session, and its locks, before they
+   are asked. Open files, and the caps of the old session, are released
+   as with CEPH_RECLAIM_RESET.
 
 Finishing Reclaim
 -----------------

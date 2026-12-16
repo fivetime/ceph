@@ -512,14 +512,6 @@ void Server::reclaim_session(Session *session, const cref_t<MClientReclaim> &m)
 
 void Server::hold_session_locks(Session *target, std::string_view uuid)
 {
-  if (mds->mdsmap->get_max_mds() > 1) {
-    // an inode that another rank imports would take the locks along and
-    // nothing would release them there
-    dout(5) << __func__ << " max_mds > 1, not holding the locks of "
-	    << target->info.inst << dendl;
-    return;
-  }
-
   client_t client = target->get_client();
   auto& held = reclaim_locks[std::string(uuid)];
   held.expires = clock::now() +
@@ -531,8 +523,19 @@ void Server::hold_session_locks(Session *target, std::string_view uuid)
     CInode *in = (*p)->get_inode();
     if (!in->has_file_locks_of(client))
       continue;
-    if (held.inodes.insert(in).second)
+    if (!held.inodes.count(in)) {
+      // The auth pin keeps the inode from being exported: another rank
+      // would get the locks along with it, and nothing to release them.
+      if (!in->is_auth() || !in->can_auth_pin()) {
+	dout(5) << __func__ << " cannot pin " << *in
+		<< ", releasing its locks" << dendl;
+	in->remove_file_locks_of(client);
+	continue;
+      }
       in->get(CInode::PIN_RECLAIMLOCKS);
+      in->auth_pin(this);
+      held.inodes.insert(in);
+    }
     ++n;
   }
   target->reclaim_locks_held = true;
@@ -553,6 +556,7 @@ void Server::release_reclaim_locks(std::string_view uuid, std::string_view why)
   for (auto in : it->second.inodes) {
     for (auto client : it->second.clients)
       in->remove_file_locks_of(client);
+    in->auth_unpin(this);
     in->put(CInode::PIN_RECLAIMLOCKS);
   }
   reclaim_locks.erase(it);
