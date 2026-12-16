@@ -283,19 +283,6 @@ options:
   services:
   - mds
   with_legacy: true
-- name: mds_reclaim_locks_timeout
-  type: secs
-  level: advanced
-  desc: how long to keep the file locks of a session that was reclaimed with
-    CEPH_RECLAIM_LOCKS
-  long_desc: A client that restarts can ask the MDS to keep the file locks of its
-    previous session until it has set them again. The MDS releases the locks that
-    are left when the client says that it has finished, or after this time.
-  default: 300
-  services:
-  - mds
-  flags:
-  - runtime
 # how many sessions should I try to load/store in a single OMAP operation?
 - name: mds_sessionmap_keys_per_op
   type: uint

@@ -2278,7 +2278,8 @@ int ceph_start_reclaim(struct ceph_mount_info *cmount,
  *
  * After CEPH_RECLAIM_LOCKS, call this once the locks have been set again:
  * it may be after ceph_set_uuid() and ceph_mount(). The MDS releases the
- * locks on its own if this is not called in mds_reclaim_locks_timeout.
+ * locks on its own if this is not called within the session_autoclose of
+ * the file system.
  */
 void ceph_finish_reclaim(struct ceph_mount_info *cmount);
 
